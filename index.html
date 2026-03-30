@@ -1,0 +1,329 @@
+ <!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Deadlock Visualizer & Resolver</title>
+<script src="https://d3js.org/d3.v7.min.js"></script>
+
+<style>
+body {
+  font-family: 'Segoe UI', sans-serif;
+  background: linear-gradient(135deg, #141e30, #243b55);
+  color: #fff;
+  padding: 20px;
+}
+
+h2 { text-align:center; margin-bottom:20px; }
+
+.container { display:flex; gap:20px; }
+
+.panel {
+  background: rgba(255,255,255,0.1);
+  padding:15px;
+  border-radius:15px;
+  backdrop-filter: blur(10px);
+  box-shadow:0 8px 25px rgba(0,0,0,0.3);
+}
+
+textarea {
+  width:100%;
+  height:120px;
+  border-radius:8px;
+  padding:8px;
+}
+
+button {
+  padding:10px;
+  margin:5px;
+  border:none;
+  border-radius:8px;
+  cursor:pointer;
+  font-weight:bold;
+}
+
+.check { background:#00c6ff; color:black; }
+.resolve { background:#7bed9f; color:black; }
+
+svg {
+  width:100%;
+  height:420px;
+  background:white;
+  border-radius:10px;
+}
+
+.metrics { font-size:14px; margin-top:10px; }
+
+.legend span { margin-right:10px; }
+
+.red { color:#ff4d4d; }
+.green { color:#2ecc71; }
+.orange { color:#ffa500; }
+
+.info { font-size:14px; margin-top:10px; }
+
+.theory {
+  margin-top:20px;
+  background: rgba(255,255,255,0.1);
+  padding:15px;
+  border-radius:12px;
+}
+</style>
+</head>
+
+<body>
+
+<h2>Deadlock Visualizer & Smart Resolver</h2>
+
+<div class="container">
+
+<div class="panel" style="width:40%">
+<textarea id="input">
+{"P1":["R1"],"R1":["P2"],"P2":["R2"],"R2":["P1"]}
+</textarea>
+
+<br>
+
+<button class="check" onclick="check()">Check</button>
+<button class="resolve" onclick="resolveDeadlock()">Resolve</button>
+
+<div id="result"></div>
+
+<div class="legend">
+  <span class="red">🔴 Deadlock Cycle</span>
+  <span class="green">🟢 Safe</span>
+  <span class="orange">🟠 Removed Process</span>
+</div>
+
+<div class="metrics">
+<p>Processes: <span id="pCount"></span></p>
+<p>Resources: <span id="rCount"></span></p>
+<p>Edges: <span id="edges"></span></p>
+<p>Detection Time: <span id="time"></span> ms</p>
+</div>
+
+<div class="info" id="explanation"></div>
+
+</div>
+
+<div class="panel" style="width:60%">
+<svg></svg>
+</div>
+
+</div>
+
+<!-- THEORY -->
+<div class="theory">
+<h3>Concept Explanation</h3>
+
+<p><b>What is Deadlock?</b><br>
+A deadlock occurs when processes wait on each other in a cycle, preventing execution.</p>
+
+<p><b>When does it occur?</b><br>
+When a circular dependency exists in the Resource Allocation Graph.</p>
+
+<p><b>How detected?</b><br>
+We detect cycles using graph traversal (DFS).</p>
+
+<p><b>How resolved?</b><br>
+We remove a process (victim) holding maximum resources to break the cycle.</p>
+
+</div>
+
+<script>
+let currentGraph = {};
+let victimNode = null;
+let cycleNodes = [];
+
+// CHECK
+async function check() {
+  const start = performance.now();
+
+  const data = JSON.parse(document.getElementById("input").value);
+  currentGraph = data;
+
+  updateMetrics(data);
+
+  const res = await fetch("https://ae8knpau15.execute-api.eu-north-1.amazonaws.com/deadlock-detector", {
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({graph:data})
+  });
+
+  const result = await res.json();
+
+  const end = performance.now();
+  document.getElementById("time").innerText = (end-start).toFixed(2);
+
+  document.getElementById("result").innerText =
+    result.deadlock ? "Deadlock ❌" : "Safe ✅";
+
+  cycleNodes = findCycle(data);
+
+  explain(result.deadlock);
+
+  drawGraph(data, result.deadlock);
+}
+
+// METRICS
+function updateMetrics(graph){
+  let p=0,r=0,e=0;
+  for(let k in graph){
+    if(k.startsWith("P")) p++;
+    else r++;
+    e += graph[k].length;
+  }
+  pCount.innerText=p;
+  rCount.innerText=r;
+  edges.innerText=e;
+}
+
+// DRAW
+function drawGraph(graph,isDeadlock){
+  const nodes=[],links=[];
+  for(let k in graph){
+    nodes.push({id:k});
+    graph[k].forEach(t=>{
+      links.push({source:k,target:t});
+    });
+  }
+
+  const svg=d3.select("svg");
+  svg.selectAll("*").remove();
+
+  const sim=d3.forceSimulation(nodes)
+  .force("link",d3.forceLink(links).id(d=>d.id))
+  .force("charge",d3.forceManyBody().strength(-300))
+  .force("center",d3.forceCenter(250,200));
+
+  svg.append("g")
+    .selectAll("line")
+    .data(links)
+    .enter().append("line")
+    .attr("stroke","#333")
+    .attr("stroke-width", 3);
+
+  svg.append("g")
+    .selectAll("circle")
+    .data(nodes)
+    .enter().append("circle")
+    .attr("r",20)
+    .attr("fill",d=>{
+      if(d.id===victimNode) return "orange";
+      if(cycleNodes.includes(d.id)) return "red";
+      return "green";
+    });
+
+  svg.append("g")
+    .selectAll("text")
+    .data(nodes)
+    .enter().append("text")
+    .text(d=>d.id)
+    .attr("dx",15)
+    .attr("dy",5)
+    .attr("font-size", "16px")
+.attr("font-weight", "bold");
+
+  sim.on("tick",()=>{
+    svg.selectAll("line")
+      .attr("x1",d=>d.source.x)
+      .attr("y1",d=>d.source.y)
+      .attr("x2",d=>d.target.x)
+      .attr("y2",d=>d.target.y);
+
+    svg.selectAll("circle")
+      .attr("cx",d=>d.x)
+      .attr("cy",d=>d.y);
+
+    svg.selectAll("text")
+      .attr("x",d=>d.x)
+      .attr("y",d=>d.y);
+  });
+}
+
+// FIND CYCLE
+function findCycle(graph){
+  let visited={},stack={},cycle=[];
+
+  function dfs(node){
+    if(stack[node]) { cycle.push(node); return true; }
+    if(visited[node]) return false;
+
+    visited[node]=true;
+    stack[node]=true;
+
+    for(let n of graph[node]){
+      if(dfs(n)){
+        cycle.push(node);
+        return true;
+      }
+    }
+    stack[node]=false;
+    return false;
+  }
+
+  for(let k in graph){
+    if(dfs(k)) break;
+  }
+
+  return cycle;
+}
+
+// RESOLVE
+function resolveDeadlock(){
+  let graph=JSON.parse(JSON.stringify(currentGraph));
+
+  let max=0;
+  victimNode=null;
+
+  for(let n in graph){
+    if(n.startsWith("P")){
+      if(graph[n].length>max){
+        max=graph[n].length;
+        victimNode=n;
+      }
+    }
+  }
+
+  animateRemoval(graph,victimNode);
+}
+
+// ANIMATION
+function animateRemoval(graph,victim){
+  const svg=d3.select("svg");
+
+  svg.selectAll("line")
+    .filter(d=>d.source.id===victim || d.target.id===victim)
+    .transition().duration(800)
+    .attr("stroke","red")
+    .transition().duration(800)
+    .style("opacity",0)
+    .remove();
+
+  setTimeout(()=>{
+    graph[victim]=[];
+
+    for(let n in graph){
+      graph[n]=graph[n].filter(x=>x!==victim);
+    }
+
+    input.value=JSON.stringify(graph);
+    currentGraph=graph;
+
+    result.innerText="Resolved by removing "+victim+" ⚡";
+
+    check();
+  },1600);
+}
+
+// EXPLAIN
+function explain(isDeadlock){
+  if(isDeadlock){
+    explanation.innerText="Cycle detected → deadlock occurs due to circular waiting.";
+  } else {
+    explanation.innerText="No cycle → system safe.";
+  }
+}
+</script>
+
+</body>
+</html>
