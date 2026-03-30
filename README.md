@@ -34,12 +34,6 @@ A cloud-based system that detects and resolves deadlocks using graph visualizati
 
 ---
 
-## 🚀 Live Demo
-
- http://deadlock-ui.s3-website.eu-north-1.amazonaws.com/
-
----
-
 ## 🛠 Tech Stack
 
 * HTML, CSS, JavaScript
